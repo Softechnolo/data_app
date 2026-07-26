@@ -9,7 +9,8 @@
     "dev": "ts-node src/app.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "demo": "ts-node src/demo.ts"
+    "demo": "ts-node src/demo.ts",
+    "test:strowallet": "ts-node src/tests/strowallet.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.10.0",
