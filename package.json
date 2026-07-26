@@ -10,7 +10,8 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "demo": "ts-node src/demo.ts",
-    "test:strowallet": "ts-node src/tests/strowallet.test.ts"
+    "test:strowallet": "ts-node src/tests/strowallet.test.ts",
+    "test:vtu": "ts-node src/tests/vtuDispatcher.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.10.0",

@@ -1,7 +1,8 @@
 import express, { Request, Response, NextFunction } from 'express';
-import { PrismaClient, ServiceType, Network, Provider, TransactionStatus, UserStatus } from '@prisma/client';
+import { PrismaClient, ServiceType, Network } from '@prisma/client';
 import { WalletService } from './services/WalletService';
 import { StrowalletService } from './services/StrowalletService';
+import { VtuDispatcherService } from './services/VtuDispatcherService';
 import { createWebhookRouter } from './routes/webhookRoutes';
 import { WalletBaseError } from './errors/WalletErrors';
 import { ApiResponse } from './types';
@@ -9,7 +10,6 @@ import { AuthenticatedWebhookRequest } from './middleware/strowalletWebhookSecur
 
 const app = express();
 
-// Parse JSON request body while preserving raw body buffer for HMAC cryptographic verification
 app.use(
   express.json({
     verify: (req: AuthenticatedWebhookRequest, res: Response, buf: Buffer) => {
@@ -21,16 +21,17 @@ app.use(
 const prisma = new PrismaClient();
 const walletService = new WalletService(prisma);
 const strowalletService = new StrowalletService(prisma);
+const vtuDispatcherService = new VtuDispatcherService(prisma);
 
 // --- Health Check Route ---
 app.get('/health', (req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'VTU Wallet & Strowallet API' });
+  res.json({ status: 'ok', service: 'VTU Multi-Provider Dispatcher API' });
 });
 
 // --- Mount Strowallet Webhook Router ---
 app.use('/api/v1/webhooks', createWebhookRouter(prisma));
 
-// --- User Registration with Virtual Account Creation ---
+// --- User Registration Route ---
 app.post('/api/v1/users/register', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { fullName, email, phone, passwordHash, pinHash, bvn } = req.body;
@@ -56,7 +57,6 @@ app.post('/api/v1/users/register', async (req: Request, res: Response, next: Nex
       },
     });
 
-    // Provision Strowallet Virtual Bank Account
     const virtualAccount = await strowalletService.createVirtualAccount({
       id: user.id,
       full_name: user.full_name,
@@ -80,80 +80,45 @@ app.post('/api/v1/users/register', async (req: Request, res: Response, next: Nex
   }
 });
 
-// --- Purchase Data or Airtime Route ---
+// --- Resilient VTU Purchase Endpoint (Inlomax Primary + Husmodata Fallback + Auto-Refund) ---
 app.post('/api/v1/vtu/purchase', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
       userId,
       walletId,
+      pin,
       serviceType,
       network,
       phoneNumber,
       planId,
       amount,
-      providerUsed,
       reference,
     } = req.body;
 
-    if (!userId || !walletId || !serviceType || !network || !phoneNumber || !amount || !reference) {
+    if (!userId || !walletId || !pin || !serviceType || !network || !phoneNumber || !amount || !reference) {
       return res.status(400).json({
         success: false,
-        message: 'Missing required parameters for VTU purchase.',
+        message: 'Missing required parameters: userId, walletId, pin, serviceType, network, phoneNumber, amount, reference.',
         error: { code: 'BAD_REQUEST' },
       } as ApiResponse);
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      const user = await tx.user.findUnique({
-        where: { id: userId },
-        select: { status: true },
-      });
-
-      if (!user) {
-        throw new Error('User not found');
-      }
-
-      if (user.status === UserStatus.SUSPENDED) {
-        throw new Error('Account suspended');
-      }
-
-      const debitResult = await walletService.debit(
-        {
-          walletId,
-          amount,
-          reference,
-          description: `VTU ${serviceType} purchase for ${phoneNumber} (${network})`,
-        },
-        tx
-      );
-
-      const vtuTx = await tx.transaction.create({
-        data: {
-          user_id: userId,
-          reference,
-          service_type: serviceType as ServiceType,
-          network: network as Network,
-          phone_number: phoneNumber,
-          plan_id: planId,
-          amount: amount,
-          provider_used: (providerUsed as Provider) || Provider.INLOMAX,
-          status: TransactionStatus.PENDING,
-        },
-      });
-
-      return { debitResult, vtuTx };
+    const result = await vtuDispatcherService.processPurchase({
+      userId,
+      walletId,
+      pin,
+      serviceType: serviceType as ServiceType,
+      network: network as Network,
+      phoneNumber,
+      planId,
+      amount: parseFloat(amount),
+      reference,
     });
 
-    return res.status(201).json({
+    return res.status(200).json({
       success: true,
-      message: `${serviceType} purchase initiated successfully`,
-      data: {
-        transactionId: result.vtuTx.id,
-        reference: result.vtuTx.reference,
-        amount: result.debitResult.amount,
-        balanceAfter: result.debitResult.balanceAfter,
-        status: result.vtuTx.status,
-      },
+      message: result.message,
+      data: result,
     } as ApiResponse);
   } catch (error) {
     next(error);
@@ -186,6 +151,6 @@ export default app;
 if (process.env.NODE_ENV !== 'test') {
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
-    console.log(`🚀 Nigerian VTU Wallet & Strowallet API server listening on port ${PORT}`);
+    console.log(`🚀 Nigerian VTU Dispatcher API server listening on port ${PORT}`);
   });
 }
